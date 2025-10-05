@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Home Reinvestment Tracker</title>
+  <style>
+    body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial; margin: 20px; background: #f7f8fb; color: #111; }
+    h1 { margin: 0 0 12px 0; font-size: 20px; }
+    .card { background: white; border-radius: 8px; padding: 14px; box-shadow: 0 1px 6px rgba(20,30,60,0.06); margin-bottom: 16px; }
+    form > * { display: block; margin-bottom: 8px; }
+    label { font-size: 13px; margin-bottom: 4px; display:block; }
+    input[type="text"], input[type="date"], input[type="number"], select { width: 100%; padding: 8px; border-radius:6px; border:1px solid #d6dbe6; box-sizing: border-box; }
+    .row { display:flex; gap:10px; }
+    .row > * { flex:1; }
+    button { padding:8px 12px; border-radius:6px; border:0; cursor:pointer; }
+    button.primary { background:#0b63ff; color:white; }
+    button.ghost { background:transparent; border:1px solid #d6dbe6; }
+    table { width:100%; border-collapse: collapse; margin-top:12px; }
+    th, td { text-align:left; padding:8px; border-bottom:1px solid #eef2f7; font-size:14px; }
+    .actions button { margin-right:6px; }
+    .small { font-size:13px; color:#6b7280; }
+    .totals { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
+    .filters { display:flex; gap:10px; flex-wrap:wrap; margin-top:10px; }
+    @media (max-width:720px) { .row { flex-direction:column; } .filters{ flex-direction:column; } }
+  </style>
+</head>
+<body>
+  <h1>Home Reinvestment Tracker</h1>
+
+  <div class="card">
+    <form id="entryForm">
+      <div class="row">
+        <div>
+          <label for="date">Date</label>
+          <input id="date" type="date" required />
+        </div>
+        <div>
+          <label for="purpose">Purpose</label>
+          <input id="purpose" type="text" placeholder="eg. Kitchen tiles, Paint" required />
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <label for="person">Person</label>
+          <input id="person" type="text" placeholder="eg. Contractor name / Self" />
+        </div>
+        <div>
+          <label for="amount">Amount (₹)</label>
+          <input id="amount" type="number" step="0.01" min="0" placeholder="0.00" required />
+        </div>
+      </div>
+
+      <div class="row">
+        <div>
+          <label for="paymentMode">Payment mode</label>
+          <select id="paymentMode" required>
+            <option value="">-- choose --</option>
+            <option>GPay</option>
+            <option>ICICI Card</option>
+            <option>SBI Card</option>
+            <option>Hand</option>
+            <option>Cash</option>
+            <option>UPI</option>
+            <option>Bank Transfer</option>
+            <option>Other</option>
+          </select>
+        </div>
+        <div style="display:flex; flex-direction:column; justify-content:flex-end;">
+          <input type="hidden" id="editingIndex" value="-1" />
+          <button id="addBtn" type="submit" class="primary">Add / Save</button>
+        </div>
+      </div>
+    </form>
+  </div>
+
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+      <div class="small">Total entries: <span id="count">0</span></div>
+      <div class="totals">
+        <div class="small">Total amount: ₹ <strong id="totalAmount">0.00</strong></div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button id="exportCsv" class="ghost">Export CSV</button>
+          <button id="clearAll" class="ghost">Clear All</button>
+        </div>
+      </div>
+    </div>
+
+    <div style="margin-top:12px;">
+      <div class="filters">
+        <div><label>Filter - From</label><input id="filterFrom" type="date" /></div>
+        <div><label>Filter - To</label><input id="filterTo" type="date" /></div>
+        <div style="min-width:160px;"><label>Payment mode</label>
+          <select id="filterPayment">
+            <option value="">All</option>
+            <option>GPay</option>
+            <option>ICICI Card</option>
+            <option>SBI Card</option>
+            <option>Hand</option>
+            <option>Cash</option>
+            <option>UPI</option>
+            <option>Bank Transfer</option>
+            <option>Other</option>
+          </select>
+        </div>
+        <div style="align-self:end"><button id="applyFilter" class="ghost">Apply</button></div>
+        <div style="align-self:end"><button id="resetFilter" class="ghost">Reset</button></div>
+      </div>
+    </div>
+
+    <table id="entriesTable" aria-live="polite">
+      <thead>
+        <tr>
+          <th>Date</th>
+          <th>Purpose</th>
+          <th>Person</th>
+          <th>Amount (₹)</th>
+          <th>Payment mode</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <script>
+    // Simple localStorage-backed tracker
+    const LS_KEY = 'home_reinvestment_entries_v1';
+    let entries = JSON.parse(localStorage.getItem(LS_KEY) || '[]');
+
+    const $ = id => document.getElementById(id);
+    const tbody = document.querySelector('#entriesTable tbody');
+    const countEl = $('count');
+    const totalEl  = $('totalAmount');
+
+    function save() {
+      localStorage.setItem(LS_KEY, JSON.stringify(entries));
+      render();
+    }
+
+    function formatDateISO(d) {
+      if (!d) return '';
+      const dt = new Date(d);
+      if (isNaN(dt)) return d;
+      return dt.toISOString().slice(0,10);
+    }
+
+    function render(filtered) {
+      const list = filtered || entries.slice().sort((a,b) => (a.date>b.date)?-1:1);
+      tbody.innerHTML = '';
+      let total = 0;
+      list.forEach((e, idx) => {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td>${formatDateISO(e.date)}</td>
+          <td>${escapeHtml(e.purpose)}</td>
+          <td>${escapeHtml(e.person||'')}</td>
+          <td style="font-weight:600;">${Number(e.amount).toFixed(2)}</td>
+          <td>${escapeHtml(e.paymentMode||'')}</td>
+          <td class="actions">
+            <button class="ghost" data-idx="${idx}" onclick="startEdit(${idx})">Edit</button>
+            <button class="ghost" data-idx="${idx}" onclick="deleteEntry(${idx})">Delete</button>
+          </td>
+        `;
+        tbody.appendChild(tr);
+        total += Number(e.amount) || 0;
+      });
+      countEl.textContent = list.length;
+      totalEl.textContent = total.toFixed(2);
+    }
+
+    function escapeHtml(text) {
+      if (!text && text !== 0) return '';
+      return String(text).replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
+    }
+
+    function addOrUpdateEntry(e) {
+      e.preventDefault();
+      const date = $('date').value;
+      const purpose = $('purpose').value.trim();
+      const person = $('person').value.trim();
+      const amount = parseFloat($('amount').value || 0);
+      const paymentMode = $('paymentMode').value;
+
+      if (!date || !purpose || isNaN(amount)) {
+        alert('Please fill Date, Purpose and Amount.');
+        return;
+      }
+
+      const editing = parseInt($('editingIndex').value, 10);
+      const item = { date, purpose, person, amount: amount.toFixed(2), paymentMode };
+
+      if (editing >= 0 && editing < entries.length) {
+        entries[editing] = item;
+        $('editingIndex').value = -1;
+        $('addBtn').textContent = 'Add / Save';
+      } else {
+        entries.push(item);
+      }
+      // reset form
+      $('entryForm').reset();
+      save();
+    }
+
+    function startEdit(idx) {
+      // populate form with entry and set editingIndex
+      const e = entries[idx];
+      $('date').value = formatDateISO(e.date);
+      $('purpose').value = e.purpose;
+      $('person').value = e.person;
+      $('amount').value = Number(e.amount).toFixed(2);
+      $('paymentMode').value = e.paymentMode;
+      $('editingIndex').value = idx;
+      $('addBtn').textContent = 'Save Changes';
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function deleteEntry(idx) {
+      if (!confirm('Delete this entry?')) return;
+      entries.splice(idx,1);
+      save();
+    }
+
+    function clearAll() {
+      if (!confirm('Clear all entries? This cannot be undone.')) return;
+      entries = [];
+      save();
+    }
+
+    function exportCsv() {
+      if (!entries.length) { alert('No entries to export'); return; }
+      const header = ['Date','Purpose','Person','Amount','Payment mode'];
+      const rows = entries.map(e => [
+        formatDateISO(e.date),
+        e.purpose,
+        e.person || '',
+        e.amount,
+        e.paymentMode || ''
+      ]);
+      const csv = [header, ...rows].map(r => r.map(cell => `"${String(cell).replace(/"/g,'""')}"`).join(',')).join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `home_reinvestment_${new Date().toISOString().slice(0,10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function applyFilter() {
+      const from = $('filterFrom').value;
+      const to = $('filterTo').value;
+      const pm = $('filterPayment').value;
+      const filtered = entries.filter(e => {
+        if (from && e.date < from) return false;
+        if (to && e.date > to) return false;
+        if (pm && pm !== '' && e.paymentMode !== pm) return false;
+        return true;
+      }).sort((a,b)=> (a.date>b.date)?-1:1);
+      render(filtered);
+    }
+
+    function resetFilter() {
+      $('filterFrom').value = '';
+      $('filterTo').value = '';
+      $('filterPayment').value = '';
+      render();
+    }
+
+    // small helper to wire global functions used in inline onclick
+    window.startEdit = startEdit;
+    window.deleteEntry = deleteEntry;
+
+    document.getElementById('entryForm').addEventListener('submit', addOrUpdateEntry);
+    document.getElementById('exportCsv').addEventListener('click', exportCsv);
+    document.getElementById('clearAll').addEventListener('click', clearAll);
+    document.getElementById('applyFilter').addEventListener('click', applyFilter);
+    document.getElementById('resetFilter').addEventListener('click', resetFilter);
+
+    // first render
+    render();
+  </script>
+</body>
+</html>
